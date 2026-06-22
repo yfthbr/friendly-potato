@@ -1,32 +1,23 @@
 using System;
-using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
-using Dalamud.Interface;
-using Dalamud.Interface.GameFonts;
-using Dalamud.Interface.ManagedFontAtlas;
-using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace FriendlyPotato.Windows;
 
 internal class CommandPanel : Window, IDisposable
 {
-    private const uint CustomNodeId = 0x500000;
-    public readonly Configuration config;
+    public readonly Configuration Config;
 
-    private int CurrentTimestamp => (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    private IPluginLog Log => FriendlyPotato.PluginLog;
-    private IGameGui GameGui => FriendlyPotato.GameGui;
-    private IFramework Framework => FriendlyPotato.Framework;
-    private IAddonLifecycle AL => FriendlyPotato.AddonLifecycle;
+    private static IGameGui GameGui => FriendlyPotato.GameGui;
+    private static IAddonLifecycle AL => FriendlyPotato.AddonLifecycle;
 
     public CommandPanel(Configuration config) : base("FriendlyPotatoCommandPanel")
     {
-        this.config = config;
+        this.Config = config;
 
         Flags = ImGuiWindowFlags.NoBackground
             | ImGuiWindowFlags.NoDecoration
@@ -38,10 +29,37 @@ internal class CommandPanel : Window, IDisposable
         DisableWindowSounds = true;
 
         AL.RegisterListener(AddonEvent.PostOpen, "QuickPanel", PanelDrawing);
-        AL.RegisterListener(AddonEvent.PreClose, "QuickPanel", PanelClosing);
+        AL.RegisterListener(AddonEvent.PostSetup, "QuickPanel", PanelPostSetup);
         AL.RegisterListener(AddonEvent.PostClose, "QuickPanel", PanelClosed);
+        AL.RegisterListener(AddonEvent.PreHide, "QuickPanel", PanelHiding);
+        AL.RegisterListener(AddonEvent.PostShow, "QuickPanel", PanelShowing);
 
         FriendlyPotato.ClientState.Logout += OnLogout;
+
+        var qp = GameGui.GetAddonByName("QuickPanel");
+        if (qp != nint.Zero && qp.IsVisible && !this.IsOpen)
+            this.Toggle();
+    }
+
+    public void Dispose()
+    {
+        AL.UnregisterListener(AddonEvent.PreDraw, "QuickPanel", PanelDrawing);
+        AL.UnregisterListener(AddonEvent.PostSetup, "QuickPanel", PanelPostSetup);
+        AL.UnregisterListener(AddonEvent.PostClose, "QuickPanel", PanelClosed);
+        AL.UnregisterListener(AddonEvent.PreHide, "QuickPanel", PanelHiding);
+        AL.UnregisterListener(AddonEvent.PostShow, "QuickPanel", PanelShowing);
+    }
+
+    private void PanelShowing(AddonEvent type, AddonArgs args)
+    {
+        if (!this.IsOpen)
+            this.Toggle();
+    }
+
+    private void PanelHiding(AddonEvent type, AddonArgs args)
+    {
+        if (this.IsOpen)
+            this.Toggle();
     }
 
     private void OnLogout(int type, int code)
@@ -50,14 +68,7 @@ internal class CommandPanel : Window, IDisposable
             this.Toggle();
     }
 
-    public void Dispose()
-    {
-        AL.UnregisterListener(AddonEvent.PostOpen, "QuickPanel", PanelClosing);
-        AL.UnregisterListener(AddonEvent.PreDraw, "QuickPanel", PanelDrawing);
-        AL.UnregisterListener(AddonEvent.PostClose, "QuickPanel", PanelClosed);
-    }
-
-    private unsafe void PanelDrawing(AddonEvent type, AddonArgs args)
+    private void PanelDrawing(AddonEvent type, AddonArgs args)
     {
         if (!this.IsOpen)
             this.Toggle();
@@ -69,43 +80,9 @@ internal class CommandPanel : Window, IDisposable
             this.Toggle();
     }
 
-    private unsafe void PanelClosing(AddonEvent type, AddonArgs args)
+    private void PanelPostSetup(AddonEvent type, AddonArgs args)
     {
-        if (!config.RestoreCommandPanel)
-            return;
-
-        var qp = AgentQuickPanel.Instance();
-        Log.Debug($"[CommandPanel] {type} - {args} - {qp->IsAddonReady()} - {qp->IsAddonShown()} - {qp->ActivePanel}");
-        Framework.RunOnTick(() =>
-        {
-            if (!FriendlyPotato.ClientState.IsLoggedIn)
-                return;
-            OpenPanel(qp->ActivePanel);
-        }, TimeSpan.FromMilliseconds(50));
-    }
-
-    private unsafe void OpenPanel(uint page)
-    {
-        Log.Debug($"Opening command panel on page {page + 1}");
-        var qp = AgentQuickPanel.Instance();
-        if (qp->IsAddonShown())
-        {
-            Log.Warning("[CommandPanel] OpenPanel called while addon is already shown");
-            return;
-        }
-
-        qp->OpenPanel(page, false, false);
-        if (!this.IsOpen)
-            this.Toggle();
-    }
-
-    private Vector2? CommandPanelPosition()
-    {
-        var addonPtr = GameGui.GetAddonByName("QuickPanel");
-        if (addonPtr == nint.Zero)
-            return null;
-
-        return addonPtr.Position;
+        TogglePreventClose(Config.RestoreCommandPanel);
     }
 
     public override void PreDraw()
@@ -120,16 +97,35 @@ internal class CommandPanel : Window, IDisposable
 
     public override void Draw()
     {
-        var restoreCommandPanel = config.RestoreCommandPanel;
+        var restoreCommandPanel = Config.RestoreCommandPanel;
         if (ImGui.Checkbox("Locked", ref restoreCommandPanel))
         {
-            config.RestoreCommandPanel = restoreCommandPanel;
-            config.Save();
+            Config.RestoreCommandPanel = restoreCommandPanel;
+            TogglePreventClose(restoreCommandPanel);
+            Config.Save();
         }
     }
 
     public override void PostDraw()
     {
         ImGui.GetStyle().ScaleAllSizes(1f);
+    }
+
+    private unsafe void TogglePreventClose(bool preventClose)
+    {
+        var addonPtr = (AtkUnitBase*)GameGui.GetAddonByName("QuickPanel").Address;
+        if (addonPtr == null)
+            return;
+
+        const uint preventCloseFlag = 0x1000000;
+
+        if (preventClose)
+        {
+            addonPtr->Flags1B4 |= preventCloseFlag;
+        }
+        else
+        {
+            addonPtr->Flags1B4 &= ~preventCloseFlag;
+        }
     }
 }
