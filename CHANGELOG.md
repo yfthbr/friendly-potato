@@ -2,6 +2,9 @@
 
 All notable changes to this project will be documented in this file. See [versionize](https://github.com/versionize/versionize) for commit guidelines.
 
+<a name="1.22.17"></a>
+## 1.22.17 (2026-07-15)
+
 <a name="1.22.16"></a>
 ## 1.22.16 (2026-06-23)
 
