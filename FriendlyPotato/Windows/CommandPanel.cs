@@ -37,8 +37,8 @@ internal class CommandPanel : Window, IDisposable
         FriendlyPotato.ClientState.Logout += OnLogout;
 
         var qp = GameGui.GetAddonByName("QuickPanel");
-        if (qp != nint.Zero && qp.IsVisible && !this.IsOpen)
-            this.Toggle();
+        if (qp != nint.Zero && qp.IsVisible)
+            IsOpen = true;
     }
 
     public void Dispose()
@@ -52,32 +52,27 @@ internal class CommandPanel : Window, IDisposable
 
     private void PanelShowing(AddonEvent type, AddonArgs args)
     {
-        if (!this.IsOpen)
-            this.Toggle();
+        IsOpen = true;
     }
 
     private void PanelHiding(AddonEvent type, AddonArgs args)
     {
-        if (this.IsOpen)
-            this.Toggle();
+        IsOpen = false;
     }
 
     private void OnLogout(int type, int code)
     {
-        if (this.IsOpen)
-            this.Toggle();
+        IsOpen = false;
     }
 
     private void PanelDrawing(AddonEvent type, AddonArgs args)
     {
-        if (!this.IsOpen)
-            this.Toggle();
+        IsOpen = true;
     }
 
     private void PanelClosed(AddonEvent type, AddonArgs args)
     {
-        if (this.IsOpen)
-            this.Toggle();
+        IsOpen = false;
     }
 
     private void PanelPostSetup(AddonEvent type, AddonArgs args)
