@@ -320,7 +320,7 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
 
     private static bool IsTreasureHuntArea()
     {
-        return ClientState.MapId == 967; // Occult Crescent
+        return ClientState.MapId is (967 or 1135 or 1244); // Occult Crescent
     }
 
     private static unsafe bool IsVisible(IGameObject gameObject)
@@ -810,6 +810,12 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
 
             var statuses = (StatusManager*)ObjectTable.LocalPlayer!.StatusList.Address;
             PluginLog.Debug($"Statuses count: {statuses->NumValidStatuses}");
+        }
+
+        // Print full process environment:
+        foreach (var env in Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>())
+        {
+            PluginLog.Debug($"Env {env.Key}: {env.Value}");
         }
 
         // SendChatFlag(new Vector2(LastPlayerPosition.X, LastPlayerPosition.Z), GetInstance(), "Debug flag from /fpotdbg", SeColorWhite);
