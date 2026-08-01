@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [versionize](https://github.com/versionize/versionize) for commit guidelines.
 
+<a name="1.23.0"></a>
+## 1.23.0 (2026-08-01)
+
+### Features
+
+* enable treasure search in north horn
+
 <a name="1.22.17"></a>
 ## 1.22.17 (2026-07-15)
 
