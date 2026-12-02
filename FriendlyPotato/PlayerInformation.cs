@@ -11,6 +11,7 @@ public class PlayerInformation
     public int Friends { get; set; }
     public int Dead { get; set; }
     public int OffWorlders { get; set; }
+    public int Voyagers { get; set; }
     public int Total => Players.Count;
     public int Doomed { get; set; }
     public int Wees { get; set; }
@@ -41,7 +42,8 @@ public enum PlayerCharacterKind
     Friend = 0x1,
     Dead = 0x2,
     OffWorlder = 0x4,
-    Doomed = 0x8
+    Doomed = 0x8,
+    Voyager = 0x10,
 }
 
 public class PlayerCharacterDetails

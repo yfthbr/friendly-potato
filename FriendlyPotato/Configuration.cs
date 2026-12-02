@@ -52,6 +52,7 @@ public class Configuration : IPluginConfiguration
 
     // Misc
     public bool RestoreCommandPanel { get; set; } = false;
+    public bool LoadingScreenOptimization { get; set; } = true;
 
     // Debug
     public bool DebugList { get; set; } = false;

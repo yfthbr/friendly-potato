@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -12,11 +13,13 @@ using System.Text.RegularExpressions;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.ClientState;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Keys;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.Command;
+using Dalamud.Game.Config;
 using Dalamud.Game.Gui.Dtr;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Game.Text.SeStringHandling.Payloads;
@@ -29,9 +32,11 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.Graphics;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Info;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using FriendlyPotato.Windows;
 using Lumina.Excel.Sheets;
@@ -48,6 +53,7 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
     private const string Friends = "Friends: ";
     private const string Dead = "Dead: ";
     private const string OffWorlders = "Off-Worlders: ";
+    private const string Voyagers = "Voyagers: ";
     private const string Wees = "Wees: ";
     private const string Doomed = "Doomed: ";
     private const string DrawDistance = "Draw Distance: ";
@@ -262,9 +268,13 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
     internal static IAddonLifecycle AddonLifecycle { get; private set; } = null!;
 
     [PluginService]
-#pragma warning disable Dalamud001 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
+    internal static ICondition Condition { get; private set; } = null!;
+
+    [PluginService]
+    internal static IGameConfig GameConfig { get; private set; } = null!;
+
+    [PluginService]
     internal static IReliableFileStorage ReliableFileStorage { get; private set; } = null!;
-#pragma warning restore Dalamud001 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
 
     public Configuration Configuration { get; init; }
     private ConfigWindow ConfigWindow { get; init; }
@@ -306,6 +316,7 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
     private void FrameworkOnUpdateEvent(IFramework framework)
     {
         EnsureIsOnFramework();
+        UpdateLoadingSettings();
         if (!ClientState.IsLoggedIn || ObjectTable.LocalPlayer == null) return;
         LastPlayerPosition = ObjectTable.LocalPlayer.Position;
         UpdatePlayerList();
@@ -316,6 +327,71 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
         UpdateVisibleHunts();
         UpdateVisibleFates();
         UpdateVisibleTreasure();
+    }
+
+    private bool benchWasBetweenAreas = false;
+    private Stopwatch benchWatch = new();
+    private int benchFrames = 0;
+    private bool wasBetweenAreas = false;
+    private uint objectCountBackup = uint.MaxValue;
+    private const uint ObjectCountSettingMinimum = 5;
+
+    private void UpdateLoadingSettings()
+    {
+        if (Condition.AsReadOnlySet().Contains(ConditionFlag.BetweenAreas))
+        {
+            if (!benchWasBetweenAreas)
+            {
+                benchWasBetweenAreas = true;
+                benchWatch.Restart();
+                benchFrames = 0;
+            }
+
+            benchFrames++;
+        }
+        else if (benchWasBetweenAreas)
+        {
+            benchWasBetweenAreas = false;
+            benchWatch.Stop();
+            PluginLog.Info($"Loading screen took: {benchWatch.ElapsedMilliseconds}ms, {benchFrames} game ticks.");
+        }
+
+        if (!ClientState.IsLoggedIn || !Configuration.LoadingScreenOptimization) return;
+
+        if (objectCountBackup == uint.MaxValue)
+        {
+            if (GameConfig.TryGet(SystemConfigOption.DisplayObjectLimitType2, out uint setting))
+                objectCountBackup = setting;
+            else
+            {
+                objectCountBackup = 0; // Automatic
+                PluginLog.Warning("Could not read object count setting, setting to default.");
+            }
+        }
+
+        if (Condition.AsReadOnlySet().Contains(ConditionFlag.BetweenAreas))
+        {
+            if (!wasBetweenAreas)
+            {
+                wasBetweenAreas = true;
+                if (GameConfig.TryGet(SystemConfigOption.DisplayObjectLimitType2, out uint setting))
+                {
+                    objectCountBackup = setting;
+                }
+
+                GameConfig.Set(SystemConfigOption.DisplayObjectLimitType2, ObjectCountSettingMinimum);
+                PluginLog.Info("Set object count to minimum");
+            }
+        }
+        else if (wasBetweenAreas)
+        {
+            wasBetweenAreas = false;
+            Framework.RunOnTick(() =>
+            {
+                PluginLog.Info($"Set object count back to {objectCountBackup}");
+                GameConfig.Set(SystemConfigOption.DisplayObjectLimitType2, objectCountBackup);
+            }, delayTicks: 1);
+        }
     }
 
     private static bool IsTreasureHuntArea()
@@ -570,10 +646,15 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
     {
         EnsureIsOnFramework();
         const uint weeEaId = 423;
+        var currentWorldId = ObjectTable.LocalPlayer!.CurrentWorld.RowId;
+        var currentDatacenter = ObjectTable.LocalPlayer.CurrentWorld.TryGetValue(out var world)
+                                    ? world.DataCenter.RowId
+                                    : uint.MaxValue;
 
         var friends = 0;
         var dead = 0;
         var offWorlders = 0;
+        var voyagers = 0;
         // Local player is not included in Players list, so include own wee here
         var wees = ObjectTable.LocalPlayer!.CurrentMinion?.ValueNullable?.RowId == weeEaId ? 1 : 0;
         var doomed = 0;
@@ -590,10 +671,17 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
                 dead++;
             }
 
-            if (player.Character.HomeWorld.RowId != ObjectTable.LocalPlayer.CurrentWorld.RowId)
+            if (player.Character.HomeWorld.RowId != currentWorldId)
             {
                 player.AddKind(PlayerCharacterKind.OffWorlder);
                 offWorlders++;
+            }
+
+            if (player.Character.HomeWorld.TryGetValue(out var playerWorld) &&
+                playerWorld.DataCenter.RowId != currentDatacenter)
+            {
+                player.AddKind(PlayerCharacterKind.Voyager);
+                voyagers++;
             }
 
             if (player.Character.StatusFlags.HasFlag(StatusFlags.Friend))
@@ -637,6 +725,7 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
         playerInformation.Friends = friends;
         playerInformation.Dead = dead;
         playerInformation.OffWorlders = offWorlders;
+        playerInformation.Voyagers = voyagers;
         playerInformation.Wees = wees;
         playerInformation.Doomed = doomed;
         playerInformation.Raised = raised;
@@ -677,6 +766,7 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
         if (Configuration.DtrOffWorldEnabled)
         {
             tooltip.Append(tooltipSeparator).Append(OffWorlders).Append(playerInformation.OffWorlders);
+            tooltip.Append(tooltipSeparator).Append(Voyagers).Append(playerInformation.Voyagers);
             payloads.Add(dtrSeparator);
             payloads.Add(offWorldIcon);
             payloads.Add(new TextPayload(playerInformation.OffWorlders.ToString()));
@@ -797,26 +887,33 @@ public sealed partial class FriendlyPotato : IDalamudPlugin
 
     private void OnDebugCommand(string command, string args)
     {
-        unsafe
-        {
-            // var player = (GameObject*)ObjectTable.LocalPlayer!.Address;
-            // PluginLog.Debug($"Player object address: {(nint)player:X16}, vtable address {(nint)player->VirtualTable:X16}");
-            // for (var i = 1; i <= 77; i++)
-            // {
-            //     var offset = i * sizeof(nint);
-            //     var funcPtr = Marshal.ReadIntPtr((nint)player->VirtualTable + offset);
-            //     PluginLog.Debug($"VTable[{i}] at offset {offset:X} : {(nint)funcPtr:X16}");
-            // }
+        // unsafe
+        // {
+        //     // var player = (GameObject*)ObjectTable.LocalPlayer!.Address;
+        //     // PluginLog.Debug($"Player object address: {(nint)player:X16}, vtable address {(nint)player->VirtualTable:X16}");
+        //     // for (var i = 1; i <= 77; i++)
+        //     // {
+        //     //     var offset = i * sizeof(nint);
+        //     //     var funcPtr = Marshal.ReadIntPtr((nint)player->VirtualTable + offset);
+        //     //     PluginLog.Debug($"VTable[{i}] at offset {offset:X} : {(nint)funcPtr:X16}");
+        //     // }
 
-            var statuses = (StatusManager*)ObjectTable.LocalPlayer!.StatusList.Address;
-            PluginLog.Debug($"Statuses count: {statuses->NumValidStatuses}");
-        }
+        //     var statuses = (StatusManager*)ObjectTable.LocalPlayer!.StatusList.Address;
+        //     PluginLog.Debug($"Statuses count: {statuses->NumValidStatuses}");
+        // }
 
         // Print full process environment:
         foreach (var env in Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>())
         {
             PluginLog.Debug($"Env {env.Key}: {env.Value}");
         }
+
+        PluginLog.Info($"Instance: {ClientState.Instance} - {GetInstance()}");
+
+        // if (GameConfig.TryGet(SystemConfigOption.DisplayObjectLimitType2, out uint setting))
+        // {
+        //     PluginLog.Info($"DisplayObjectLimitType2 {setting}");
+        // }
 
         // SendChatFlag(new Vector2(LastPlayerPosition.X, LastPlayerPosition.Z), GetInstance(), "Debug flag from /fpotdbg", SeColorWhite);
 

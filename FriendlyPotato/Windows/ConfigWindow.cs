@@ -64,6 +64,13 @@ public class ConfigWindow : Window, IDisposable
                 configuration.Save();
             }
 
+            var loadingObjectCount = configuration.LoadingScreenOptimization;
+            if (ImGui.Checkbox("Optimize game settings for faster loading", ref loadingObjectCount))
+            {
+                configuration.LoadingScreenOptimization = loadingObjectCount;
+                configuration.Save();
+            }
+
             ImGui.Spacing();
         }
 
